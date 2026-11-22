@@ -523,6 +523,8 @@ details[open]>.sec-sum{margin-bottom:10px}
   <section class="card">
     <div class="sec-head"><h2>My foods</h2><span class="small num" id="libCount"></span></div>
     <div class="row" id="webRow" style="margin-bottom:8px" hidden><button type="button" class="btn ghost sm" id="webAll">Check estimates online</button><span class="status" id="webStatus" style="margin:0"></span></div>
+    <div class="row" style="margin-bottom:8px;gap:8px;align-items:center"><label class="btn ghost sm" for="libShot" id="libShotBtn" style="cursor:pointer">Add from screenshot</label><input type="file" id="libShot" accept="image/*" multiple class="vh" tabindex="-1"><span class="small faint">nutrition label or product page</span></div>
+    <div id="libShotBox"></div>
     <input type="text" id="libSearch" placeholder="Filter">
     <div id="libList" style="margin-top:8px"></div>
   </section>
@@ -964,6 +966,8 @@ async function ocrLabel(file,st){const t=await ocrText(file,(s,p)=>{st.textConte
   try{ if(window.claude&&typeof claude.use==='function'){const s=await claude.use('sample'); const lim=s?await s.limits().catch(()=>null):null; if(lim&&lim.images) viewerSample=s;} }catch(e){}
   function refresh(){const ai=!!(viewerSample||state.settings.apiKey); $('#labelRow').hidden=false; $('#mealBtn').hidden=!ai; $('#labelBtn').hidden=!ai&&IN_VIEWER; $('#barBtn').hidden=IN_VIEWER;}
   refresh(); window.__refreshLabel=refresh;
+  window.__readLabel=async(file,st)=>{let r=null, why=''; if(viewerSample) r=await viewerSample.json(PROMPT,{images:[file]}); else if(state.settings.apiKey){try{r=await readViaApi(file,PROMPT,800);}catch(e){if(e&&(e.code==='image_rejected'||e.code==='invalid_json')) throw e; why=e&&e.code==='bad_key'?'API key rejected, so read on the phone. ':'Claude unreachable, so read on the phone. ';}}
+    if(!r){if(IN_VIEWER) throw {code:'no_key'}; r=await ocrLabel(file,st); r.why=why;} if(!r||r.error) throw {code:'nofood',message:r&&r.error||'nothing readable'}; return r;};
   inp.addEventListener('change',async()=>{
     const file=inp.files&&inp.files[0]; if(!file) return;
     btn.style.pointerEvents='none'; btn.style.opacity='.5'; st.hidden=false; st.className='status'; st.textContent='Photo received ('+(file.size/1048576).toFixed(1)+' MB). Reading the label…'; st.scrollIntoView({block:'nearest'});
@@ -989,6 +993,28 @@ async function ocrLabel(file,st){const t=await ocrText(file,(s,p)=>{st.textConte
         'Could not read that photo ('+(e&&e.message||'network blocked or offline')+'). Type the values instead.';
     }finally{btn.style.pointerEvents='';btn.style.opacity='';inp.value='';}
   });
+})();
+
+/* ---------- My foods: add from a label screenshot ---------- */
+(function(){const inp=$('#libShot'), box=$('#libShotBox'); if(!inp) return;
+  const errTxt=e=>{const c=e&&e.code; return c==='no_key'?'Add your Anthropic API key under Set to read labels here.':c==='bad_key'?'API key rejected; check it under Set.':c==='rate_limited'?'Too many reads for now; try again in a minute.':c==='image_rejected'?'That image could not be used.':c==='nofood'?'No nutrition label found ('+e.message+').':c==='ocr_none'?'Could not find a nutrition table ('+e.message+'). Crop the screenshot to the table and try again.':c==='ocr_load'?'Could not start the reader ('+e.message+').':'Could not read it ('+(e&&e.message||'offline')+').';};
+  function card(file){const d=document.createElement('div'); d.className='card'; d.style.cssText='padding:10px;margin:0 0 8px;border:1px solid var(--rule)'; d.innerHTML='<div class="status" style="margin:0">Reading '+esc(file.name||'screenshot')+'…</div>'; box.appendChild(d); return d;}
+  function form(d,r){const per=Number(r.kcal_100g)>0, N=v=>Math.round((Number(v)||0)*10)/10;
+    const v=per?{k:Math.round(Number(r.kcal_100g)),p:N(r.protein_100g),c:N(r.carbs_100g),f:N(r.fat_100g),fb:N(r.fibre_100g),su:N(r.sugar_100g),sa:N(r.salt_100g),g:N(r.serving_g)}:{k:Math.round(Number(r.kcal)||0),p:N(r.protein),c:N(r.carbs),f:N(r.fat),fb:N(r.fibre),su:N(r.sugar),sa:N(r.salt),g:0};
+    const nm=String(r.name||'').trim(), F=(id,lab,val,step)=>'<div class="field"><label>'+lab+'</label><input type="number" data-k="'+id+'" min="0" step="'+(step||'0.1')+'" value="'+(val||0)+'"></div>';
+    d.innerHTML='<div class="field"><label>Name</label><input type="text" data-k="name" placeholder="Type the food name" value="'+esc(nm)+'"></div>'+
+      '<div class="field" style="margin-top:6px"><label>Values are</label><select data-k="basis"><option value="100"'+(per?' selected':'')+'>per 100 g or ml</option><option value="serv"'+(per?'':' selected')+'>per serving</option></select></div>'+
+      '<div class="grid g4" style="margin-top:6px">'+F('k','kcal',v.k,'1')+F('p','Protein g',v.p)+F('c','Carbs g',v.c)+F('f','Fat g',v.f)+F('fb','Fibre g',v.fb)+F('su','Sugars g',v.su)+F('sa','Salt g',v.sa)+F('g','Serving g',v.g,'1')+'</div>'+
+      '<div class="small muted" data-k="note" style="margin-top:6px"></div><div class="row" style="margin-top:8px;gap:8px"><button type="button" class="btn sm" data-k="save">Save to My foods</button><button type="button" class="btn ghost sm" data-k="drop">Discard</button></div>';
+    const q=k=>d.querySelector('[data-k="'+k+'"]');
+    q('note').textContent=(r.ocr?(r.why||'')+'Read on this phone'+(r.ok?'; the numbers add up, but check them.':'; some numbers look off, so check each.'):r.source==='estimate'?'No label found, so these are estimates. Check them.':'Read from the label.')+(r.serving?' Serving: '+r.serving+'.':'');
+    q('drop').onclick=()=>d.remove();
+    q('save').onclick=()=>{let name=q('name').value.trim(); if(!name){q('name').focus(); return;} const g=k=>Math.max(0,num(q(k).value)||0), basis=q('basis').value, kc=Math.round(g('k'));
+      if(!(kc>0)){q('k').focus(); return;} name=name.replace(/\s*\(100 ?(g|ml)\)\s*$/i,''); if(basis==='100') name+=' (100 g)'; else if(g('g')&&!/\(\s*\d/.test(name)) name+=' ('+g('g')+' g)';
+      const food={name,kcal:kc,p:g('p'),c:g('c'),f:g('f'),from:'label',q:r.source==='estimate'?'e':'m'}; ['fb','su','sa'].forEach(k=>{if(g(k)>0) food[k]=g(k);}); if(basis==='100'&&g('g')>0) food.grams=g('g'); if(r.source==='estimate') food.est=true;
+      const ex=state.library.find(x=>x.name.toLowerCase()===name.toLowerCase()); if(ex){Object.assign(ex,food); delete ex.ref; if(r.source!=='estimate') delete ex.est;} else state.library.push(food);
+      save(); d.remove(); renderLib(); toast((ex?'Updated':'Saved')+' · '+name);};}
+  inp.addEventListener('change',async()=>{const files=[...(inp.files||[])]; inp.value=''; for(const file of files){const d=card(file), st=d.querySelector('.status'); try{for(let i=0;i<30&&!window.__readLabel;i++) await new Promise(z=>setTimeout(z,100)); if(!window.__readLabel) throw {message:'reader not ready, try again'}; const r=await window.__readLabel(file,st); form(d,r);}catch(e){st.className='status err'; st.textContent=errTxt(e); setTimeout(()=>d.remove(),12000);}}});
 })();
 
 /* ---------- photo a meal → itemised calorie estimate ---------- */
